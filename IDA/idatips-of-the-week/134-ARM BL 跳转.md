@@ -1,54 +1,75 @@
-If you ever looked at IDA ARM module’s [processor-specific settings](https://hex-rays.com/blog/igors-tip-of-the-week-98-analysis-options/), you may have been puzzled by the option “Disable BL jumps detection”.  
-如果您查看过 IDA ARM 模块的处理器特定设置，您可能会对 "禁用 BL 跳转检测 "选项感到困惑。
+如果您查看过 IDA ARM 模块的处理器特定设置，您可能会对 `Disable BL jumps detection` 选项感到困惑。
 
 ![](assets/2023/03/bl_jump1.png)
 
-What is it and when to use it?  
 它是什么，何时使用？
 
-### Background 背景信息
+### 背景
 
-The ARM instruction set initially used fixed-width 32-bit instructions. The relative branch instruction, **B**, allocated 24 bits for the offset, giving it a range of ±32MB.  
-ARM 指令集最初使用固定宽度的 32 位指令。相对分支指令 B 为偏移量分配了 24 位，使其范围达到 ±32MB。
+在 ARM 指令集的早期，所有指令都是固定宽度的 32 位。
 
-Some time later, ARM introduced a a compact 16-bit encoding for a subset of instructions, called Thumb. Because most relative branches occur in the same function, the ±2KB range available for 16-bit **B** instructions was usually enough. In case longer distance was needed, a longer instruction sequence would have to be generated.  
-一段时间后，ARM 为指令子集引入了一种紧凑的 16 位编码，称为 Thumb。由于大多数相对分支发生在同一函数中，16 位 B 指令的 ±2KB 范围通常已经足够。如果需要更长的距离，则必须生成更长的指令序列。
+- B (branch) 指令为偏移量分配了 24 位，跳转范围为 ±32MB。
 
-Some compiler writers realized, that the **BL** instruction, normally used for function calls, can be used for simple branches as well. On ARM, the function calls do not use the stack, so the only side effect of BL as opposed to simple branch is that it sets the LR register to the address following the BL instruction. If the LR is saved at the start of the current function, it does not matter that if LR is clobbered by the intermediate BL instructions, since it can be restored from the saved area to return to the caller. The BL is encoded as pair of 16-bit instructions, which gives it a range of ±4MB.  
-一些编译器编写者意识到，通常用于函数调用的 BL 指令也可用于简单分支。在 ARM 上，函数调用不使用堆栈，因此 BL 与简单分支相比，唯一的副作用是将 LR 寄存器设置为 BL 指令之后的地址。如果 LR 寄存器保存在当前函数的起始位置，那么即使 LR 寄存器被中间的 BL 指令覆盖也没有关系，因为它可以从保存的区域恢复，返回给调用者。BL 被编码为一对 16 位指令，因此其范围为 ±4MB。
+后来，ARM 引入了 Thumb 模式：
 
-A later extension of the Thumb, called Thumb-2, introduced a 32-bit version of B, giving it a range of ±16MB, so there is less need of such tricks in code compiled for modern processors which support Thumb-2. However, old code still needs to be analyzed sometimes, so it may be necessary to support such usage of **BL**.   
-Thumb 的后期扩展（称为 Thumb-2）引入了 32 位版本的 B，使其范围达到 ±16MB，因此在为支持 Thumb-2 的现代处理器编译的代码中，就不太需要这种技巧了。不过，有时仍需要对旧代码进行分析，因此可能有必要支持 BL 的这种用法。
+- 使用 16 位紧凑编码
+- 其中的 B 指令只有 ±2KB 范围，通常足够函数内部跳转
+- 如果需要更远的跳转，就必须生成更长的指令序列
 
-### Example 示例
+一些编译器作者发现：
 
-Here’s an example of a Thumb mode program which looks a little strange…  
-下面是一个 Thumb 模式程序的示例，看起来有点奇怪...
+- `BL` (branch with link) 指令（通常用于函数调用）也可以用作普通跳转
+- 在 ARM 上，函数调用不会使用栈，`BL` 的唯一副作用是设置 `LR`（link register）为下一条指令地址
+- 如果函数在开头保存了 `LR`，那么中间的 `BL` 覆盖 `LR` 也无妨，因为返回时可以从栈中恢复
+
+`BL` 在 Thumb 模式下被编码为一对 16 位指令，跳转范围 ±4MB，比普通 Thumb B 指令大得多。
+
+后来，Thumb-2 引入了 32 位版本的 `B`，跳转范围 ±16MB，因此在现代处理器上这种“`BL` 代替 `B`”的技巧不再常见，但在旧代码中仍然需要支持。
+
+### 示例
+
+在一个 Thumb 模式程序中：
 
 ![](assets/2023/03/bl_jump2.png)
 
-IDA has created a function because of the BL instruction which normally implies a function call. But we see that `func` is not complete, so most likely `sub_C` is actually its continuation and BL is used only as a branch. Also, `func` saves LR on the stack, so BL clobbering it does not matter.  
-IDA 创建了一个函数，因为 BL 指令通常意味着函数调用。但我们看到 `func` 并不完整，因此很可能 `sub_C` 实际上是它的继续，而 BL 只是用作分支。另外， `func` 将 LR 保存在堆栈中，因此 BL 将其删除并不重要。
+- IDA 因为遇到 `BL` 指令而创建了一个函数（默认认为是函数调用）
+- 但实际上 `sub_C` 是前一个函数的延续，`BL` 只是被用作跳转
+- 由于函数在开头保存了 `LR`，`BL` 覆盖 `LR` 并不会影响返回
 
-### Marking single instructions  
-标记单指令
+### 手动处理单条指令
 
-If the BL-as-branch approach is used only in few cases, you can handle them manually. For this, place the cursor on the line with BL and use Edit > Other > Force BL jump menu item. IDA will take this into account and indicate that this BL does not continue to the next instruction by adding a [dashed comment line after it](https://hex-rays.com/blog/igors-tip-of-the-week-126-non-returning-functions/).   
-如果只在少数情况下使用 BL 作为分支的方法，可以手动处理它们。为此，请将光标放在带有 BL 的行上，然后使用 "编辑">"其他">"强制 BL 跳转 "菜单项。IDA 将考虑到这一点，并通过在其后添加虚线注释行来表示该 BL 不继续下一条指令。
+如果这种 `BL-as-branch` 用法只出现在少数地方，可以手动处理：
+
+- 将光标放在 `BL` 指令上
+- 菜单：`Edit > Other > Force BL jump`
 
 ![](assets/2023/03/bl_jump3.png)
 
-You can then delete the wrongly created function and [extend](https://hex-rays.com/blog/igors-tip-of-the-week-127-changing-function-bounds/) or recreate the original one which had been truncated.  
-然后，您可以删除错误创建的函数，并扩展或重新创建被截断的原始函数。
+IDA 会在该 BL 指令后添加一条虚线注释，表示它不会继续到下一条指令。 然后你可以删除错误创建的函数，并扩展或重建原始函数。
 
-### Changing analysis behavior  
-改变分析行为
+### 修改分析行为
 
-If the binary has multiple functions which use this technique, it may be worth it to let the analyzer check each BL destination before creating functions. For this, turn off _Disable BL jumps detection_ in the processor specific options and [reanalyze the program](https://hex-rays.com/blog/igor-tip-of-the-week-09-reanalysis/). Note that you will likely have to delete the wrongly created functions, so it may be better to reload the file, changing the options in the initial Load File dialog.  
-如果二进制文件中有多个使用此技术的函数，那么在创建函数前让分析器检查每个 BL 目的地可能是值得的。为此，请关闭处理器特定选项中的禁用 BL 跳转检测，然后重新分析程序。请注意，您可能必须删除错误创建的函数，因此最好重新加载文件，并在初始加载文件对话框中更改选项。
+如果二进制中有大量这种情况，可以让分析器在创建函数前检查每个 `BL` 的目标：
 
-To set this by default, change `ARM_DISABLE_BL_JUMPS` value in `ida.cfg`.  
-要将其设置为默认值，请更改 `ida.cfg` 中的 `ARM_DISABLE_BL_JUMPS` 值。
+- 在处理器特定选项中关闭 `Disable BL jumps detection`
+- 重新分析程序
 
-In cases where the BL jumps detection fails  (it marks a BL as a jump where it should be a call, or vice versa), you can always override its decision using Force BL jump and Force BL call menu options. In case you discover a specific code pattern and need to script it, you can also use [IDC functions](https://www.hex-rays.com/products/ida/support/idadoc/681.shtml) `force_bl_jump(ea)` and `force_bl_call(ea)`.  
-如果 BL 跳转检测失败（将本应是调用的 BL 标记为跳转，反之亦然），可以使用强制 BL 跳转和强制 BL 调用菜单选项覆盖其决定。如果发现了特定的代码模式并需要编写脚本，还可以使用 IDC 函数 `force_bl_jump(ea)` 和 `force_bl_call(ea)` 。
+注意：
+
+- 可能需要删除之前错误创建的函数
+- 更好的做法是重新加载文件，并在初始 `Load File dialog` 中修改选项
+- 如果希望默认启用，可以在 `ida.cfg` 中修改 `ARM_DISABLE_BL_JUMPS`
+
+### 强制覆盖分析结果
+
+如果自动检测失败（把 `BL` 当成 `jump` 而不是 `call`，或反之），可以手动覆盖：
+
+- `Force BL jump`
+- `Force BL call`
+
+此外，如果你发现了特定的代码模式并需要脚本化处理，可以使用 IDC 函数：
+
+- `force_bl_jump(ea)`
+- `force_bl_call(ea)`
+
+原文地址：https://hex-rays.com/blog/igors-tip-of-the-week-134-arm-bl-jumps
